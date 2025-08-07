@@ -2,48 +2,47 @@
 
 namespace App\Policies;
 
-use App\Models\User;
+use App\Models\Company;
 use App\Models\Customer;
-use Illuminate\Auth\Access\Response;
+use App\Models\User;
+use Illuminate\Auth\Access\HandlesAuthorization;
 
 class CustomerPolicy
 {
-    public function viewAny(User $user)
+    use HandlesAuthorization;
+
+    public function viewAny(User $user, Company $company): bool
     {
-        // Un utilisateur peut voir les clients liés à ses companies
-        return $user->companies()->exists();
+        return $user->hasPermission('view_customers', $company->id);
     }
 
-    public function view(User $user, Customer $customer)
+    public function view(User $user, Customer $customer, Company $company): bool
     {
-        // Voir uniquement si le client appartient à une company de l'utilisateur
-        return $user->companies()->where('companies.id', $customer->company_id)->exists();
+        return $user->hasPermission('view_customers', $company->id) && $customer->company_id === $company->id;
     }
 
-    public function create(User $user, int $companyId)
+    public function create(User $user, Company $company): bool
     {
-        // Créer un client seulement si l'utilisateur appartient à cette company avec rôle manager ou owner
-        return $user->companies()
-                    ->where('companies.id', $companyId)
-                    ->wherePivotIn('role', ['owner', 'manager'])
-                    ->exists();
+        return $user->hasPermission('manage_customers', $company->id);
     }
 
-    public function update(User $user, Customer $customer)
+    public function update(User $user, Customer $customer, Company $company): bool
     {
-        // Modifier si client appartient à une company de l'utilisateur et rôle suffisant
-        return $user->companies()
-                    ->where('companies.id', $customer->company_id)
-                    ->wherePivotIn('role', ['owner', 'manager'])
-                    ->exists();
+        return $user->hasPermission('manage_customers', $company->id) && $customer->company_id === $company->id;
     }
 
-    public function delete(User $user, Customer $customer)
+    public function delete(User $user, Customer $customer, Company $company): bool
     {
-        // Supprimer si client appartient à une company de l'utilisateur et rôle suffisant
-        return $user->companies()
-                    ->where('companies.id', $customer->company_id)
-                    ->wherePivotIn('role', ['owner', 'manager'])
-                    ->exists();
+        return $user->hasPermission('manage_customers', $company->id) && $customer->company_id === $company->id;
+    }
+
+    public function manageNotes(User $user, Customer $customer, Company $company): bool
+    {
+        return $user->hasPermission('manage_customers', $company->id) && $customer->company_id === $company->id;
+    }
+
+    public function viewNotes(User $user, Customer $customer, Company $company): bool
+    {
+        return $user->hasPermission('view_customers', $company->id) && $customer->company_id === $company->id;
     }
 }

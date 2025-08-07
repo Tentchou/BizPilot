@@ -2,33 +2,31 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\StoreProductRequest;
+use App\Http\Resources\ProductResource;
 use App\Models\Company;
 use App\Models\Product;
-use Illuminate\Http\Request;
 use App\Models\StockMovement;
 use App\Exports\ProductsExport;
 use App\Imports\ProductsImport;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Http\Request;
 use App\Jobs\SendLowStockAlertEmail;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class ProductController extends Controller
 {
-    /**
-     * Liste des produits avec recherche, filtrage et pagination
-     */
+    public function __construct()
+    {
+        $this->authorizeResource(Product::class, 'product', ['except' => ['index', 'store', 'adjustStock', 'statistics', 'import', 'export', 'priceHistory']]);
+    }
+
     public function index(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        if (!$user->companies()->where('company_id', $company->id)->exists()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à voir les produits de cette entreprise',
-            ], 403);
-        }
+        $this->authorize('viewAny', [Product::class, $company]);
 
         $query = $company->products()->query();
 
@@ -58,43 +56,16 @@ class ProductController extends Controller
 
         return response()->json([
             'message' => 'Liste des produits récupérée avec succès',
-            'data' => $products,
+            'data' => ProductResource::collection($products),
         ]);
     }
 
-    /**
-     * Créer un nouveau produit
-     */
-    public function store(Request $request, Company $company)
+    public function store(StoreProductRequest $request, Company $company)
     {
-        $user = Auth::user();
-
-        if (!$companyUser = $user->companies()->where('company_id', $company->id)->first()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à créer un produit pour cette entreprise',
-            ], 403);
-        }
-        if (!in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à créer un produit pour cette entreprise',
-            ], 403);
-        }
-
-        $request->validate([
-            'name' => 'required|string|max:255',
-            'sku' => 'required|string|max:100|unique:products,sku,NULL,id,company_id,' . $company->id,
-            'category_id' => 'nullable|exists:categories,id,company_id,' . $company->id,
-            'description' => 'nullable|string|max:1000',
-            'price' => 'required|numeric|min:0',
-            'discount_percentage' => 'nullable|numeric|min:0|max:100',
-            'quantity_in_stock' => 'required|integer|min:0',
-            'low_stock_threshold' => 'required|integer|min:0',
-            'status' => 'nullable|in:active,inactive,discontinued',
-            'image' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
-        ]);
+        $this->authorize('create', [Product::class, $company]);
 
         $productData = [
-            'company_id' => $company->id, // Déduit de la route
+            'company_id' => $company->id,
             'category_id' => $request->category_id,
             'name' => $request->name,
             'sku' => $request->sku,
@@ -113,87 +84,39 @@ class ProductController extends Controller
 
         $product = Product::create($productData);
 
-        // Enregistrer le mouvement de stock initial
         $product->stockMovements()->create([
-            'user_id' => $user->id,
+            'user_id' => Auth::id(),
             'type' => 'entry',
             'quantity' => $request->quantity_in_stock,
             'reason' => 'Création du produit',
         ]);
 
-        // Enregistrer l'historique des prix
         $product->priceHistories()->create([
             'price' => $request->price,
             'discount_percentage' => $request->discount_percentage ?? 0,
-            'user_id' => $user->id,
+            'user_id' => Auth::id(),
         ]);
 
-        // Vérifier le seuil de stock
         if ($product->isLowStock()) {
             SendLowStockAlertEmail::dispatch($product, $company);
         }
 
         return response()->json([
             'message' => 'Produit créé avec succès',
-            'data' => $product->load(['stockMovements', 'category', 'priceHistories']),
+            'data' => new ProductResource($product->load(['stockMovements', 'category', 'priceHistories'])),
         ], 201);
     }
 
-    /**
-     * Afficher un produit spécifique
-     */
     public function show(Request $request, Company $company, Product $product)
     {
-        $user = Auth::user();
-
-        if (!$user->companies()->where('company_id', $company->id)->exists() || $product->company_id !== $company->id) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à voir ce produit',
-            ], 403);
-        }
-
         return response()->json([
             'message' => 'Produit récupéré avec succès',
-            'data' => $product->load(['stockMovements', 'category', 'priceHistories']),
+            'data' => new ProductResource($product->load(['stockMovements', 'category', 'priceHistories'])),
         ]);
     }
 
-    /**
-     * Mettre à jour un produit
-     */
-    public function update(Request $request, Company $company, Product $product)
+    public function update(StoreProductRequest $request, Company $company, Product $product)
     {
-        $user = Auth::user();
-
-        if (!$companyUser = $user->companies()->where('company_id', $company->id)->first()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à modifier ce produit',
-            ], 403);
-        }
-        if (!in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à modifier ce produit',
-            ], 403);
-        }
-        if ($product->company_id !== $company->id) {
-            return response()->json([
-                'message' => 'Ce produit n\'appartient pas à cette entreprise',
-            ], 403);
-        }
-
-        $request->validate([
-            'name' => 'required|string|max:255',
-            'sku' => 'required|string|max:100|unique:products,sku,' . $product->id . ',id,company_id,' . $company->id,
-            'category_id' => 'nullable|exists:categories,id,company_id,' . $company->id,
-            'description' => 'nullable|string|max:1000',
-            'price' => 'required|numeric|min:0',
-            'discount_percentage' => 'nullable|numeric|min:0|max:100',
-            'quantity_in_stock' => 'required|integer|min:0',
-            'low_stock_threshold' => 'required|integer|min:0',
-            'status' => 'nullable|in:active,inactive,discontinued',
-            'image' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
-        ]);
-
         $oldQuantity = $product->quantity_in_stock;
         $oldPrice = $product->price;
         $oldDiscount = $product->discount_percentage;
@@ -220,61 +143,37 @@ class ProductController extends Controller
 
         $product->update($productData);
 
-        // Enregistrer le mouvement de stock si la quantité change
         if ($oldQuantity !== $request->quantity_in_stock) {
             $quantityChange = $request->quantity_in_stock - $oldQuantity;
             $type = $quantityChange > 0 ? 'entry' : 'adjustment';
             $product->stockMovements()->create([
-                'user_id' => $user->id,
+                'user_id' => Auth::id(),
                 'type' => $type,
                 'quantity' => abs($quantityChange),
                 'reason' => 'Mise à jour du stock',
             ]);
         }
 
-        // Enregistrer l'historique des prix si le prix ou la remise change
         if ($oldPrice !== $request->price || $oldDiscount !== ($request->discount_percentage ?? $oldDiscount)) {
             $product->priceHistories()->create([
                 'price' => $request->price,
                 'discount_percentage' => $request->discount_percentage ?? $oldDiscount,
-                'user_id' => $user->id,
+                'user_id' => Auth::id(),
             ]);
         }
 
-        // Vérifier le seuil de stock
         if ($product->isLowStock()) {
             SendLowStockAlertEmail::dispatch($product, $company);
         }
 
         return response()->json([
             'message' => 'Produit mis à jour avec succès',
-            'data' => $product->load(['stockMovements', 'category', 'priceHistories']),
+            'data' => new ProductResource($product->load(['stockMovements', 'category', 'priceHistories'])),
         ]);
     }
 
-    /**
-     * Supprimer un produit
-     */
     public function destroy(Request $request, Company $company, Product $product)
     {
-        $user = Auth::user();
-
-        if (!$companyUser = $user->companies()->where('company_id', $company->id)->first()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à supprimer ce produit',
-            ], 403);
-        }
-        if (!in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à supprimer ce produit',
-            ], 403);
-        }
-        if ($product->company_id !== $company->id) {
-            return response()->json([
-                'message' => 'Ce produit n\'appartient pas à cette entreprise',
-            ], 403);
-        }
-
         if ($product->image) {
             Storage::disk('public')->delete($product->image);
         }
@@ -286,28 +185,9 @@ class ProductController extends Controller
         ], 204);
     }
 
-    /**
-     * Ajuster le stock d'un produit
-     */
     public function adjustStock(Request $request, Company $company, Product $product)
     {
-        $user = Auth::user();
-
-        if (!$companyUser = $user->companies()->where('company_id', $company->id)->first()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à ajuster le stock de ce produit',
-            ], 403);
-        }
-        if (!in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à ajuster le stock de ce produit',
-            ], 403);
-        }
-        if ($product->company_id !== $company->id) {
-            return response()->json([
-                'message' => 'Ce produit n\'appartient pas à cette entreprise',
-            ], 403);
-        }
+        $this->authorize('adjustStock', [$product, $company]);
 
         $request->validate([
             'quantity' => 'required|integer|min:1',
@@ -331,7 +211,7 @@ class ProductController extends Controller
         ]);
 
         $product->stockMovements()->create([
-            'user_id' => $user->id,
+            'user_id' => Auth::id(),
             'type' => $request->type,
             'quantity' => $quantity,
             'reason' => $request->reason,
@@ -343,22 +223,13 @@ class ProductController extends Controller
 
         return response()->json([
             'message' => 'Stock ajusté avec succès',
-            'data' => $product->load(['stockMovements', 'category', 'priceHistories']),
+            'data' => new ProductResource($product->load(['stockMovements', 'category', 'priceHistories'])),
         ]);
     }
 
-    /**
-     * Récupérer les statistiques des produits
-     */
     public function statistics(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        if (!$user->companies()->where('company_id', $company->id)->exists()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à voir les statistiques de cette entreprise',
-            ], 403);
-        }
+        $this->authorize('viewAny', [Product::class, $company]);
 
         $stats = [
             'total_products' => $company->products()->count(),
@@ -414,30 +285,16 @@ class ProductController extends Controller
         ]);
     }
 
-    /**
-     * Importer des produits depuis un fichier CSV
-     */
     public function import(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        if (!$companyUser = $user->companies()->where('company_id', $company->id)->first()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à importer des produits pour cette entreprise',
-            ], 403);
-        }
-        if (!in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à importer des produits pour cette entreprise',
-            ], 403);
-        }
+        $this->authorize('create', [Product::class, $company]);
 
         $request->validate([
             'file' => 'required|file|mimes:csv,txt|max:10240',
         ]);
 
         try {
-            Excel::import(new ProductsImport($company->id, $user->id), $request->file('file'));
+            Excel::import(new ProductsImport($company->id, Auth::id()), $request->file('file'));
 
             $newProducts = $company->products()->where('created_at', '>=', now()->subSeconds(30))->get();
             foreach ($newProducts as $product) {
@@ -466,18 +323,9 @@ class ProductController extends Controller
         }
     }
 
-    /**
-     * Exporter les produits en CSV
-     */
     public function export(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        if (!$user->companies()->where('company_id', $company->id)->exists()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à exporter les produits de cette entreprise',
-            ], 403);
-        }
+        $this->authorize('viewAny', [Product::class, $company]);
 
         $filters = $request->only(['status', 'low_stock', 'category_id']);
         $search = $request->input('search');
@@ -488,18 +336,9 @@ class ProductController extends Controller
         );
     }
 
-    /**
-     * Récupérer l'historique des prix d'un produit
-     */
     public function priceHistory(Request $request, Company $company, Product $product)
     {
-        $user = Auth::user();
-
-        if (!$user->companies()->where('company_id', $company->id)->exists() || $product->company_id !== $company->id) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à voir l\'historique des prix de ce produit',
-            ], 403);
-        }
+        $this->authorize('viewPriceHistory', [$product, $company]);
 
         $perPage = $request->input('per_page', 10);
         $priceHistories = $product->priceHistories()->with('user')->paginate($perPage);

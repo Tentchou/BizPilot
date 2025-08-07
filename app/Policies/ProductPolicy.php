@@ -2,42 +2,59 @@
 
 namespace App\Policies;
 
-use App\Models\User;
+use App\Models\Company;
 use App\Models\Product;
-use Illuminate\Auth\Access\Response;
+use App\Models\User;
+use Illuminate\Auth\Access\HandlesAuthorization;
 
 class ProductPolicy
 {
-    /**
-     * Vérifie si l'utilisateur peut gérer (créer, modifier, supprimer) un produit lié à une company.
-     */
-    public function manage(User $user, $productOrCompanyId = null): bool
+    use HandlesAuthorization;
+
+    public function viewAny(User $user, Company $company): bool
     {
-        // Si c’est une instance de Product (update/show/destroy)
-        if ($productOrCompanyId instanceof \App\Models\Product) {
-            $companyId = $productOrCompanyId->company_id;
-        }
-        // Sinon c’est une création (store/index)
-        else {
-            $companyId = $productOrCompanyId;
-        }
-
-        // Cas admin global
-        if ($user->role === 'admin') {
-            return true;
-        }
-
-        if (!$companyId) {
-            return false;
-        }
-
-        $relation = $user->companies()->where('companies.id', $companyId)->first();
-
-        if (!$relation) {
-            return false;
-        }
-
-        return in_array($relation->pivot->role, ['owner', 'manager']);
+        return $user->hasPermission('view_products', $company->id);
     }
 
+    public function view(User $user, Product $product, Company $company): bool
+    {
+        return $user->hasPermission('view_products', $company->id) && $product->company_id === $company->id;
+    }
+
+    public function create(User $user, Company $company): bool
+    {
+        return $user->hasPermission('manage_products', $company->id) ||
+               $user->companies()->where('company_id', $company->id)
+                   ->whereHas('role', fn ($query) => $query->whereIn('name', ['owner', 'manager']))
+                   ->exists();
+    }
+
+    public function update(User $user, Product $product, Company $company): bool
+    {
+        return $user->hasPermission('manage_products', $company->id) ||
+               $user->companies()->where('company_id', $company->id)
+                   ->whereHas('role', fn ($query) => $query->whereIn('name', ['owner', 'manager']))
+                   ->exists();
+    }
+
+    public function delete(User $user, Product $product, Company $company): bool
+    {
+        return $user->hasPermission('manage_products', $company->id) ||
+               $user->companies()->where('company_id', $company->id)
+                   ->whereHas('role', fn ($query) => $query->whereIn('name', ['owner', 'manager']))
+                   ->exists();
+    }
+
+    public function adjustStock(User $user, Product $product, Company $company): bool
+    {
+        return $user->hasPermission('manage_products', $company->id) ||
+               $user->companies()->where('company_id', $company->id)
+                   ->whereHas('role', fn ($query) => $query->whereIn('name', ['owner', 'manager']))
+                   ->exists();
+    }
+
+    public function viewPriceHistory(User $user, Product $product, Company $company): bool
+    {
+        return $user->hasPermission('view_products', $company->id) && $product->company_id === $company->id;
+    }
 }

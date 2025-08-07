@@ -1,17 +1,21 @@
 <?php
 
 use App\Models\User;
+use App\Models\Invitation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\RoleController;
 use Illuminate\Support\Facades\Password;
 use Laravel\Socialite\Facades\Socialite;
 use App\Http\Controllers\CompanyController;
+use App\Http\Controllers\InvoiceController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\CustomerController;
+use App\Http\Controllers\InvitationController;
 use Illuminate\Validation\ValidationException;
 
 Route::post('/register', [AuthController::class, 'register']);
@@ -59,6 +63,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/statistics', [ProductController::class, 'statistics']);
             Route::post('/import', [ProductController::class, 'import']);
             Route::get('/export', [ProductController::class, 'export']);
+            Route::get('/{product}/price-history', [ProductController::class, 'priceHistory']);
         });
 
         Route::prefix('{company}/categories')->group(function () {
@@ -67,6 +72,34 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/{category}', [CategoryController::class, 'show']);
             Route::put('/{category}', [CategoryController::class, 'update']);
             Route::delete('/{category}', [CategoryController::class, 'destroy']);
+        });
+
+        Route::prefix('{company}/invoices')->group(function () {
+            Route::get('/', [InvoiceController::class, 'index']);
+            Route::post('/', [InvoiceController::class, 'store']);
+            Route::get('/{invoice}', [InvoiceController::class, 'show']);
+            Route::put('/{invoice}', [InvoiceController::class, 'update']);
+            Route::delete('/{invoice}', [InvoiceController::class, 'destroy']);
+            Route::post('/{invoice}/status', [InvoiceController::class, 'updateStatus']);
+            Route::post('/{invoice}/payments', [InvoiceController::class, 'addPayment']);
+            Route::get('/{invoice}/pdf', [InvoiceController::class, 'generatePdf']);
+            Route::get('/statistics', [InvoiceController::class, 'statistics']);
+            Route::post('/import', [InvoiceController::class, 'import']);
+            Route::get('/export', [InvoiceController::class, 'export']);
+        });
+
+        Route::prefix('{company}/roles')->group(function () {
+            Route::get('/', [RoleController::class, 'index']);
+            Route::post('/', [RoleController::class, 'store']);
+            Route::get('/{role}', [RoleController::class, 'show']);
+            Route::put('/{role}', [RoleController::class, 'update']);
+            Route::delete('/{role}', [RoleController::class, 'destroy']);
+        });
+
+        Route::prefix('{company}/invitations')->group(function () {
+            Route::get('/', [InvitationController::class, 'index']);
+            Route::post('/', [InvitationController::class, 'invite']);
+            Route::delete('/{invitation}', [InvitationController::class, 'destroy']);
         });
     });
 });

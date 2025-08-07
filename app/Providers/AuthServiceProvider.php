@@ -3,6 +3,15 @@
 namespace App\Providers;
 
 // use Illuminate\Support\Facades\Gate;
+
+use App\Models\Role;
+use App\Models\Company;
+use App\Models\Invoice;
+use App\Models\Category;
+use App\Policies\RolePolicy;
+use App\Policies\CompanyPolicy;
+use App\Policies\InvoicePolicy;
+use App\Policies\CategoryPolicy;
 use Illuminate\Foundation\Support\Providers\AuthServiceProvider as ServiceProvider;
 
 class AuthServiceProvider extends ServiceProvider
@@ -18,6 +27,10 @@ class AuthServiceProvider extends ServiceProvider
     protected $policies = [
         \App\Models\Product::class => \App\Policies\ProductPolicy::class,
         \App\Models\Customer::class => \App\Policies\CustomerPolicy::class,
+        Invoice::class => InvoicePolicy::class,
+        Role::class => RolePolicy::class,
+        Category::class => CategoryPolicy::class,
+        Company::class => CompanyPolicy::class,
     ];
 
     /**

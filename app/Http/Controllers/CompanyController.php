@@ -2,58 +2,54 @@
 
 namespace App\Http\Controllers;
 
-use App\Jobs\SendCompanyAssignmentEmail;
+use App\Models\Role;
+use App\Models\User;
 use App\Models\Company;
 use App\Models\CompanyUser;
-use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use App\Http\Resources\CompanyResource;
 use Illuminate\Support\Facades\Storage;
+use App\Jobs\SendCompanyAssignmentEmail;
+use App\Http\Requests\StoreCompanyRequest;
 use Illuminate\Validation\ValidationException;
 
 class CompanyController extends Controller
 {
-    /**
-     * Liste toutes les entreprises de l'utilisateur connecté
-     */
+    public function __construct()
+    {
+        $this->authorizeResource(Company::class, 'company', ['except' => ['index', 'store', 'assignUser', 'statistics']]);
+    }
+
     public function index(Request $request)
     {
         $user = Auth::user();
-        $companies = $user->companies()->with('users')->get();
+        $this->authorize('viewAny', Company::class);
+
+        // Si l'utilisateur a la permission 'view_companies', il peut voir toutes les entreprises
+        if ($user->hasPermission('view_companies')) {
+            $companies = Company::with('users')->get();
+        } else {
+            // Sinon, il ne voit que les entreprises auxquelles il est associé
+            $companies = $user->companies()->with('users')->get();
+        }
 
         return response()->json([
             'message' => 'Liste des entreprises récupérée avec succès',
-            'data' => $companies,
+            'data' => CompanyResource::collection($companies),
         ]);
     }
 
-    /**
-     * Créer une nouvelle entreprise
-     */
-    public function store(Request $request)
+    public function store(StoreCompanyRequest $request)
     {
-        $user = Auth::user();
-
-        // Seuls les utilisateurs avec le rôle 'admin' ou 'manager' peuvent créer une entreprise
-        if (!in_array($user->role, ['admin', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à créer une entreprise',
-            ], 403);
-        }
-
-        $request->validate([
-            'name' => 'required|string|max:255',
-            'address' => 'nullable|string|max:500',
-            'logo' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048', // Max 2MB
-        ]);
+        $this->authorize('create', Company::class);
 
         $companyData = [
             'name' => $request->name,
             'address' => $request->address,
-            'created_by' => $user->id,
+            'created_by' => Auth::id(),
         ];
 
-        // Gérer l'upload du logo
         if ($request->hasFile('logo')) {
             $path = $request->file('logo')->store('logos', 'public');
             $companyData['logo'] = $path;
@@ -61,71 +57,28 @@ class CompanyController extends Controller
 
         $company = Company::create($companyData);
 
-        // Associer l'utilisateur comme 'owner' de l'entreprise
-        CompanyUser::create([
-            'user_id' => $user->id,
-            'company_id' => $company->id,
-            'role' => 'owner',
-        ]);
-
-        // Envoyer une notification à l'utilisateur
-        SendCompanyAssignmentEmail::dispatch($user, $company, 'owner');
-
         return response()->json([
             'message' => 'Entreprise créée avec succès',
-            'data' => $company->load('users'),
+            'data' => new CompanyResource($company->load('users')),
         ], 201);
     }
 
-    /**
-     * Afficher une entreprise spécifique
-     */
     public function show(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        // Vérifier si l'utilisateur a accès à cette entreprise
-        if (!$user->companies()->where('company_id', $company->id)->exists()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à voir cette entreprise',
-            ], 403);
-        }
-
         return response()->json([
             'message' => 'Entreprise récupérée avec succès',
-            'data' => $company->load('users'),
+            'data' => new CompanyResource($company->load('users')),
         ]);
     }
 
-    /**
-     * Mettre à jour une entreprise
-     */
-    public function update(Request $request, Company $company)
+    public function update(StoreCompanyRequest $request, Company $company)
     {
-        $user = Auth::user();
-
-        // Vérifier si l'utilisateur est 'owner' ou 'manager' de l'entreprise
-        $companyUser = $user->companies()->where('company_id', $company->id)->first();
-        if (!$companyUser || !in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à modifier cette entreprise',
-            ], 403);
-        }
-
-        $request->validate([
-            'name' => 'required|string|max:255',
-            'address' => 'nullable|string|max:500',
-            'logo' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
-        ]);
-
         $companyData = [
             'name' => $request->name,
             'address' => $request->address,
         ];
 
-        // Gérer l'upload du nouveau logo
         if ($request->hasFile('logo')) {
-            // Supprimer l'ancien logo s'il existe
             if ($company->logo) {
                 Storage::disk('public')->delete($company->logo);
             }
@@ -137,26 +90,12 @@ class CompanyController extends Controller
 
         return response()->json([
             'message' => 'Entreprise mise à jour avec succès',
-            'data' => $company->load('users'),
+            'data' => new CompanyResource($company->load('users')),
         ]);
     }
 
-    /**
-     * Supprimer une entreprise
-     */
     public function destroy(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        // Vérifier si l'utilisateur est 'owner'
-        $companyUser = $user->companies()->where('company_id', $company->id)->first();
-        if (!$companyUser || $companyUser->pivot->role !== 'owner') {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à supprimer cette entreprise',
-            ], 403);
-        }
-
-        // Supprimer le logo s'il existe
         if ($company->logo) {
             Storage::disk('public')->delete($company->logo);
         }
@@ -168,27 +107,15 @@ class CompanyController extends Controller
         ], 204);
     }
 
-    /**
-     * Associer un utilisateur à une entreprise
-     */
     public function assignUser(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        // Vérifier si l'utilisateur est 'owner' ou 'manager'
-        $companyUser = $user->companies()->where('company_id', $company->id)->first();
-        if (!$companyUser || !in_array($companyUser->pivot->role, ['owner', 'manager'])) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à ajouter des utilisateurs à cette entreprise',
-            ], 403);
-        }
+        $this->authorize('assignUser', $company);
 
         $request->validate([
             'user_id' => 'required|exists:users,id',
-            'role' => 'required|in:owner,manager,viewer',
+            'role_id' => 'required|exists:roles,id',
         ]);
 
-        // Vérifier si l'association existe déjà
         if ($company->users()->where('user_id', $request->user_id)->exists()) {
             throw ValidationException::withMessages([
                 'user_id' => ['Cet utilisateur est déjà associé à l\'entreprise.'],
@@ -198,12 +125,12 @@ class CompanyController extends Controller
         $companyUser = CompanyUser::create([
             'user_id' => $request->user_id,
             'company_id' => $company->id,
-            'role' => $request->role,
+            'role_id' => $request->role_id,
         ]);
 
-        // Envoyer une notification à l'utilisateur assigné
         $assignedUser = User::find($request->user_id);
-        SendCompanyAssignmentEmail::dispatch($assignedUser, $company, $request->role);
+        $role = Role::find($request->role_id);
+        SendCompanyAssignmentEmail::dispatch($assignedUser, $company, $role->name);
 
         return response()->json([
             'message' => 'Utilisateur associé à l\'entreprise avec succès',
@@ -211,19 +138,9 @@ class CompanyController extends Controller
         ], 201);
     }
 
-    /**
-     * Récupérer les statistiques d'une entreprise
-     */
     public function statistics(Request $request, Company $company)
     {
-        $user = Auth::user();
-
-        // Vérifier si l'utilisateur a accès à cette entreprise
-        if (!$user->companies()->where('company_id', $company->id)->exists()) {
-            return response()->json([
-                'message' => 'Vous n\'êtes pas autorisé à voir les statistiques de cette entreprise',
-            ], 403);
-        }
+        $this->authorize('viewAny', [Company::class, $company]);
 
         $stats = [
             'total_customers' => $company->customers()->count(),
